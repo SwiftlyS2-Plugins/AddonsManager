@@ -4,6 +4,7 @@ using AddonsManager.Extensions;
 using AddonsManager.SteamWorkshop;
 using AddonsManager.Structs;
 using AddonsManager.Utils;
+using System.Runtime.InteropServices;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using SwiftlyS2.Shared;
@@ -24,11 +25,13 @@ public class AddonsHooks
     private AddonsUtilities Utilities;
 
     public unsafe delegate void SetPendingHostStateRequestDelegate(nint hostStateManager, CHostStateRequest* pRequest);
+    public unsafe delegate void SwitchToLoopDelegate(nint engineServiceMgr, nint pszLoopModeName, KeyValues* pkvLoopOptions, uint nId, nint pszAddonName, [MarshalAs(UnmanagedType.I1)] bool bIdle);
     public delegate void ReplyConnection(nint server, nint client);
     public delegate ulong ScriptGetAddon();
     public delegate nint OnSteamServerConnect(nint pThis);
 
     private IUnmanagedFunction<SetPendingHostStateRequestDelegate>? _SetPendingHostStateRequestDelegate;
+    private IUnmanagedFunction<SwitchToLoopDelegate>? _SwitchToLoop;
     private IUnmanagedFunction<ReplyConnection>? _ReplyConnection;
     private IUnmanagedFunction<ScriptGetAddon>? _ScriptGetAddon;
     private IUnmanagedFunction<OnSteamServerConnect>? _OnSteamServerConnect;
@@ -42,6 +45,7 @@ public class AddonsHooks
         Core.Registrator.Register(this);
 
         _SetPendingHostStateRequestDelegate = core.Memory.GetUnmanagedFunctionByAddress<SetPendingHostStateRequestDelegate>(core.GameData.GetSignature("HostStateRequest"));
+        _SwitchToLoop = core.Memory.GetUnmanagedFunctionByAddress<SwitchToLoopDelegate>(core.GameData.GetSignature("SwitchToLoop"));
         _ReplyConnection = core.Memory.GetUnmanagedFunctionByAddress<ReplyConnection>(core.GameData.GetSignature("ReplyConnection"));
         _ScriptGetAddon = core.Memory.GetUnmanagedFunctionByAddress<ScriptGetAddon>(core.GameData.GetSignature("ScriptGetAddon"));
         _OnSteamServerConnect = core.Memory.GetUnmanagedFunctionByAddress<OnSteamServerConnect>(core.GameData.GetSignature("OnSteamServerConnect"));
@@ -54,14 +58,16 @@ public class AddonsHooks
                 {
                     try
                     {
+                        var workshopMap = Utilities.GetCurrentWorkshopMap();
+
                         if (pRequest->m_pKV == null)
                         {
                             var bValveMap = Core.GameFileSystem.FileExists($"maps/{pRequest->m_LevelName.Value}.vpk", "MOD");
 
                             if (!string.IsNullOrEmpty(pRequest->m_Addons.Value))
-                                Utilities.SetCurrentWorkshopMap(pRequest->m_Addons.Value);
+                                workshopMap = pRequest->m_Addons.Value;
                             else if (bValveMap)
-                                Utilities.ClearCurrentWorkshopMap();
+                                workshopMap = string.Empty;
                         }
                         else if (!pRequest->m_pKV->GetName().Equals("changelevel", StringComparison.OrdinalIgnoreCase))
                         {
@@ -75,35 +81,35 @@ public class AddonsHooks
                                     workshopMapId = pRequest->m_Addons.Value;
 
                                 if (!string.IsNullOrEmpty(workshopMapId))
-                                    Utilities.SetCurrentWorkshopMap(workshopMapId);
+                                    workshopMap = workshopMapId;
                                 else
-                                    Utilities.ClearCurrentWorkshopMap();
+                                    workshopMap = string.Empty;
                             }
                             else
-                                Utilities.ClearCurrentWorkshopMap();
+                                workshopMap = string.Empty;
                         }
                         else
                         {
-                            Utilities.ClearCurrentWorkshopMap();
+                            workshopMap = string.Empty;
                         }
 
                         if (!string.IsNullOrEmpty(pRequest->m_Addons.Value) && Core.GameFileSystem.IsDirectory(pRequest->m_Addons.Value, "OFFICIAL_ADDONS"))
-                            Utilities.SetCurrentWorkshopMap(pRequest->m_Addons.Value);
+                            workshopMap = pRequest->m_Addons.Value;
 
                         if (Utilities.GetMountedAddons().Count == 0)
                         {
-                            if (!string.IsNullOrEmpty(Utilities.GetCurrentWorkshopMap()))
-                                pRequest->m_Addons = Utilities.GetCurrentWorkshopMap();
+                            if (!string.IsNullOrEmpty(workshopMap))
+                                pRequest->m_Addons = workshopMap;
                         }
-                        else if (string.IsNullOrEmpty(Utilities.GetCurrentWorkshopMap()))
+                        else if (string.IsNullOrEmpty(workshopMap))
                         {
                             pRequest->m_Addons = Utilities.VectorToString(Utilities.GetMountedAddons());
                         }
                         else
                         {
                             var newAddons = new List<string>(Utilities.GetMountedAddons());
-                            newAddons.RemoveAll(a => a.Equals(Utilities.GetCurrentWorkshopMap(), StringComparison.OrdinalIgnoreCase));
-                            newAddons.Insert(0, Utilities.GetCurrentWorkshopMap());
+                            newAddons.RemoveAll(a => a.Equals(workshopMap, StringComparison.OrdinalIgnoreCase));
+                            newAddons.Insert(0, workshopMap);
                             pRequest->m_Addons = Utilities.VectorToString(newAddons);
                         }
                     }
@@ -113,6 +119,34 @@ public class AddonsHooks
                     }
 
                     next()(hostStateManager, pRequest);
+                };
+            }
+        });
+
+        _SwitchToLoop.AddHook((next) =>
+        {
+            unsafe
+            {
+                return (engineServiceMgr, pszLoopModeName, pkvLoopOptions, nId, pszAddonName, bIdle) =>
+                {
+                    try
+                    {
+                        if (pkvLoopOptions != null && string.Equals(Marshal.PtrToStringUTF8(pszLoopModeName), "levelload", StringComparison.OrdinalIgnoreCase))
+                        {
+                            var levelName = pkvLoopOptions->GetString("levelname", "");
+
+                            if (!string.IsNullOrEmpty(levelName) && Core.GameFileSystem.IsDirectory(levelName, "OFFICIAL_ADDONS"))
+                                Utilities.SetCurrentWorkshopMap(levelName);
+                            else
+                                Utilities.SetCurrentWorkshopMap(pkvLoopOptions->GetString("customgamemode", ""));
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Core.Logger.LogError(ex, "Unhandled exception in SwitchToLoop hook.");
+                    }
+
+                    next()(engineServiceMgr, pszLoopModeName, pkvLoopOptions, nId, pszAddonName, bIdle);
                 };
             }
         });
@@ -241,10 +275,8 @@ public class AddonsHooks
             Core.GameFileSystem.RemoveSearchPath("", "GAME");
             Core.GameFileSystem.RemoveSearchPath("", "DEFAULT_WRITE_PATH");
 
-            // If CurrentWorkshopMap was cleared while the server was downloading the workshop map
-            // (e.g. a null-KV SetPendingHostStateRequest fired with empty m_Addons + bValveMap==true
-            // for the previous valve map), recover it from the level name before RefreshAddons runs
-            // so that GetClientAddons() includes it and clients are prompted to download it.
+            // Fallback for a level load without customgamemode: recover the ID from the map name
+            // before RefreshAddons runs, so clients are still prompted to download it.
             if (string.IsNullOrEmpty(Utilities.GetCurrentWorkshopMap()))
             {
                 var mapName = Core.Engine.GlobalVars.MapName.Value;

@@ -14,7 +14,7 @@ using AddonsManager.Contract;
 
 namespace AddonsManager;
 
-[PluginMetadata(Id = "AddonsManager", Version = "2.1.1", Name = "Addons Manager", Author = "Swiftly Development Team", Description = "No description.")]
+[PluginMetadata(Id = "AddonsManager", Version = "2.1.2", Name = "Addons Manager", Author = "Swiftly Development Team", Description = "No description.")]
 public class AddonsManager(ISwiftlyCore core) : BasePlugin(core)
 {
     public IServiceProvider? ServiceProvider;

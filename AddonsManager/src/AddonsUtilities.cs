@@ -1,3 +1,4 @@
+using System.Globalization;
 using SwiftlyS2.Shared;
 using SwiftlyS2.Shared.FileSystem;
 using SwiftlyS2.Shared.SteamAPI;
@@ -8,6 +9,8 @@ public class AddonsUtilities
 {
     private ISwiftlyCore Core;
     private string CurrentWorkshopMap = string.Empty;
+    // null = no pending map load; empty = explicit switch to non-addon map; non-empty = workshop/official addon ID.
+    private string? LoadingWorkshopMap;
     private List<string> MountedAddons = [];
     private List<PublishedFileId_t> ImportantDownloads = [];
     private Queue<PublishedFileId_t> DownloadQueue = [];
@@ -16,6 +19,18 @@ public class AddonsUtilities
     {
         Core = core;
         core.Registrator.Register(this);
+    }
+
+    public static bool TryNormalizeWorkshopId(string? raw, out string normalized)
+    {
+        normalized = string.Empty;
+        var value = raw?.Trim();
+
+        if (!ulong.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out var id) || id == 0)
+            return false;
+
+        normalized = id.ToString(CultureInfo.InvariantCulture);
+        return true;
     }
 
     public List<string> StringToVector(string input)
@@ -47,6 +62,30 @@ public class AddonsUtilities
     public void ClearCurrentWorkshopMap()
     {
         SetCurrentWorkshopMap(string.Empty);
+    }
+
+    public string? GetLoadingWorkshopMap()
+    {
+        return LoadingWorkshopMap;
+    }
+
+    public void SetLoadingWorkshopMap(string mapName)
+    {
+        LoadingWorkshopMap = mapName;
+    }
+
+    public bool TryCommitLoadingWorkshopMap(out string committedMap)
+    {
+        if (LoadingWorkshopMap is null)
+        {
+            committedMap = CurrentWorkshopMap;
+            return false;
+        }
+
+        CurrentWorkshopMap = LoadingWorkshopMap;
+        LoadingWorkshopMap = null;
+        committedMap = CurrentWorkshopMap;
+        return true;
     }
 
     public List<string> GetMountedAddons()
